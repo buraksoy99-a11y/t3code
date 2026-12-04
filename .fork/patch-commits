@@ -1,0 +1,3 @@
+# Commits the kota-sync workflow cherry-picks onto each upstream release, in order.
+# Only commits that change T3 Code itself belong here (not .fork/ or the workflow).
+3537a5a4c5 feat(web): usage ring next to the composer model picker

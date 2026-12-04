@@ -1,0 +1,133 @@
+name: Kota sync
+
+# Fork-only. Rebuilds the usage-ring fork on every new upstream T3 Code release:
+# cherry-picks the commits listed in .fork/patch-commits onto the release tag,
+# builds an unsigned arm64 macOS app with no update feed, and publishes it as
+# release "<tag>-kota". The laptop's updater script installs from there.
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Upstream tag to build (default latest release)
+        required: false
+      force:
+        description: Rebuild even if the release exists
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: kota-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'buraksoy99-a11y/t3code'
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPSTREAM: pingdotgg/t3code
+    steps:
+      - name: Resolve upstream release
+        id: tag
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$FORCE" != "true" ] && gh release view "$tag-kota" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "$tag-kota already published."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Plain git: checkout's credential cleanup trips on the vendored .repos gitlinks.
+      - name: Checkout tag and apply patch
+        if: steps.tag.outputs.skip == 'false'
+        id: patch
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          git init -q .
+          git config user.name "kota-sync"
+          git config user.email "kota-sync@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git remote add upstream "https://github.com/${UPSTREAM}.git"
+          git fetch -q --filter=blob:none origin "$GITHUB_REF_NAME"
+          git fetch -q --filter=blob:none upstream "refs/tags/$TAG:refs/tags/$TAG"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git checkout -q -b "build/$TAG-$GITHUB_RUN_NUMBER" "$TAG"
+          git show "origin/$GITHUB_REF_NAME:.fork/patch-commits" | grep -E '^[0-9a-f]{7,40}' | awk '{print $1}' > /tmp/commits
+          while read -r sha; do
+            if ! git cherry-pick -x "$sha"; then
+              git cherry-pick --abort || true
+              echo "conflict=$sha" >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+          done < /tmp/commits
+
+      - name: Report patch conflict
+        if: failure() && steps.patch.outputs.conflict != ''
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          SHA: ${{ steps.patch.outputs.conflict }}
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "Kota halkası $TAG sürümüne uymadı" \
+            --body "Upstream $TAG yayınlandı ama $SHA commit'i çakıştı. Yeni sürüm kurulmadı; mevcut sürüm çalışmaya devam ediyor. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+      - name: Setup Vite+
+        if: steps.tag.outputs.skip == 'false'
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: true
+          run-install: false
+
+      - name: Install dependencies
+        if: steps.tag.outputs.skip == 'false'
+        run: vp install
+
+      - name: Build macOS app
+        if: steps.tag.outputs.skip == 'false'
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          node scripts/update-release-package-versions.ts "${TAG#v}"
+          # Public T3 Connect identifiers, as upstream release builds use.
+          cp .env.example .env
+          # No update feed: the fork updates through its own releases, never upstream's.
+          env -u GITHUB_REPOSITORY -u T3CODE_DESKTOP_UPDATE_REPOSITORY \
+            node scripts/build-desktop-artifact.ts --platform mac --target dmg --arch arm64
+          ls -la release
+
+      - name: Publish release
+        if: steps.tag.outputs.skip == 'false'
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git push -q origin "build/$TAG-$GITHUB_RUN_NUMBER"
+          gh release delete "$TAG-kota" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG-kota" --repo "$GITHUB_REPOSITORY" --target "build/$TAG-$GITHUB_RUN_NUMBER" \
+            --title "T3 Code $TAG + kota halkası" \
+            --notes "Upstream $TAG üstüne kota halkası. Laptop'taki güncelleyici bunu otomatik kurar." \
+            release/*.zip release/*.dmg
