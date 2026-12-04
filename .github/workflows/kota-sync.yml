@@ -67,7 +67,7 @@ jobs:
           git config user.email "kota-sync@users.noreply.github.com"
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git remote add upstream "https://github.com/${UPSTREAM}.git"
-          git fetch -q --filter=blob:none origin "$GITHUB_REF_NAME"
+          git fetch -q --filter=blob:none origin '+refs/heads/*:refs/remotes/origin/*'
           git fetch -q --filter=blob:none upstream "refs/tags/$TAG:refs/tags/$TAG"
           git sparse-checkout set --no-cone '/*' '!/.repos/'
           git checkout -q -b "build/$TAG-$GITHUB_RUN_NUMBER" "$TAG"
