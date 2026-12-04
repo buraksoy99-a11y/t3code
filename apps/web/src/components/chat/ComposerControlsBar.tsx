@@ -6,6 +6,7 @@ import { useGT, useMessages } from "gt-react";
 import { CircleAlertIcon } from "lucide-react";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
 import { ComposerControl } from "./ComposerControl";
+import { ComposerUsageRing } from "./ComposerUsageRing";
 import {
   ComposerFooterModeControls,
   ComposerModelPicker,
@@ -266,6 +267,7 @@ export function ComposerControlsBar(props: {
   ) : (
     <>
       {composerModelPicker}
+      <ComposerUsageRing size={controlSize} />
 
       <>
         {restingBlockDefs.map((def, index) => {
